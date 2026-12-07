@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install the STRATA OCaml 5.5.0 fork (far memory) as an opam switch.
+# Install the STRATA OCaml 5.5.0 fork (far memory) as an opam switch, and a
+# stock OCaml 5.5.0 switch next to it as the baseline (run.py --stock-switch).
 #
 # Usage: install-switch.sh [options]
 #   --name NAME       switch name                  (default: strata-5.5.0)
@@ -9,11 +10,16 @@
 #   --local DIR       build from a local checkout instead of --url: its
 #                     *committed* HEAD is used (uncommitted changes are not)
 #   --packages "P.."  extra opam packages to install (default: "dune ocamlfind")
-#   --force           delete and recreate the switch if it exists
-#   --rebuild         keep the existing switch: re-pin it to --branch/--url
-#                     or --local and rebuild the compiler (and what depends
-#                     on it). Use this, not plain 'opam reinstall', which
-#                     would build without the libnuma flags and fail.
+#   --stock-name NAME stock switch name            (default: stock-5.5.0)
+#   --no-stock        do not create the stock switch
+#   --force           delete and recreate the switches if they exist
+#   --rebuild         keep the existing STRATA switch: re-pin it to
+#                     --branch/--url or --local and rebuild the compiler (and
+#                     what depends on it). Use this, not plain 'opam
+#                     reinstall', which would build without the libnuma flags
+#                     and fail.
+# Without --force/--rebuild, switches that already exist are left as they are,
+# so re-running only adds what is missing.
 #
 # Environment:
 #   OPAMROOT     opam root to use. If unset and this repository has a .opam
@@ -40,10 +46,21 @@ local_dir=
 packages="dune ocamlfind"
 force=0
 rebuild=0
+stock_name=stock-5.5.0
+stock=1
 
 here=$(cd "$(dirname "$0")" && pwd)
 
 die() { echo "install-switch: $*" >&2; exit 1; }
+# Progress messages: through cowsay when it is installed, plain otherwise.
+# (Resolved before the function exists: inside it, 'command -v cowsay' would
+# find the function itself.)
+cowsay_bin=$(command -v cowsay 2>/dev/null || true)
+cowsay() {
+  if [ -n "$cowsay_bin" ]; then "$cowsay_bin" "$*"
+  else echo "==> $*"
+  fi
+}
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -54,7 +71,9 @@ while [ $# -gt 0 ]; do
     --packages) packages=$2; shift 2 ;;
     --force) force=1; shift ;;
     --rebuild) rebuild=1; shift ;;
-    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --stock-name) stock_name=$2; shift 2 ;;
+    --no-stock) stock=0; shift ;;
+    -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -145,46 +164,72 @@ fi
 # --- Switch ----------------------------------------------------------------
 
 [ $force -eq 1 ] && [ $rebuild -eq 1 ] && die "--force or --rebuild, not both"
+build_strata=1
 if opam switch list --short | grep -qx "$name"; then
   if [ $force -eq 1 ]; then
     cowsay "removing existing switch $name"
     opam switch remove -y "$name"
   elif [ $rebuild -eq 0 ]; then
-    die "switch $name already exists (use --rebuild to rebuild it from" \
-        "--branch/--local, or --force to recreate it)"
+    build_strata=0
+    cowsay "switch $name already exists: keeping it (--rebuild to rebuild" \
+           "it from --branch/--local, --force to recreate it)"
   fi
 elif [ $rebuild -eq 1 ]; then
   die "--rebuild: no switch $name to rebuild"
 fi
 
-if [ $rebuild -eq 0 ]; then
+if [ $build_strata -eq 1 ] && [ $rebuild -eq 0 ]; then
   cowsay "creating empty switch $name"
   opam switch create "$name" --empty --no-switch
 fi
 
-# The fork links libnuma; its opam file does not cowsay so, so pass the same
+# The fork links libnuma; its opam file does not say so, so pass the same
 # flags as README.adoc and CI. opam passes these through to ./configure.
 # LDFLAGS is also baked into the compiler's link command for user programs,
 # so the -rpath reaches every executable it builds.
-LIBS=-lnuma
-LDFLAGS="-Wl,--no-as-needed ${numa_ldflags}-lnuma"
-export LIBS LDFLAGS
+if [ $build_strata -eq 1 ]; then
+  LIBS=-lnuma
+  LDFLAGS="-Wl,--no-as-needed ${numa_ldflags}-lnuma"
+  export LIBS LDFLAGS
 
-cowsay "pinning ocaml-variants to $src"
-opam pin add --switch "$name" -y --no-action --kind=git ocaml-variants "$src"
+  cowsay "pinning ocaml-variants to $src"
+  opam pin add --switch "$name" -y --no-action --kind=git ocaml-variants "$src"
 
-cowsay "building the compiler (this takes a few minutes)"
-if [ $rebuild -eq 1 ]; then
-  opam reinstall --switch "$name" -y ocaml-variants
-else
-  opam install --switch "$name" -y ocaml-variants
+  cowsay "building the compiler (this takes a few minutes)"
+  if [ $rebuild -eq 1 ]; then
+    opam reinstall --switch "$name" -y ocaml-variants
+  else
+    opam install --switch "$name" -y ocaml-variants
+  fi
+
+  unset LIBS LDFLAGS
+  if [ -n "$packages" ]; then
+    cowsay "installing $packages"
+    # shellcheck disable=SC2086
+    opam install --switch "$name" -y $packages
+  fi
 fi
 
-unset LIBS LDFLAGS
-if [ -n "$packages" ]; then
-  cowsay "installing $packages"
-  # shellcheck disable=SC2086
-  opam install --switch "$name" -y $packages
+# --- Stock switch (baseline) -------------------------------------------------
+
+# Stock OCaml needs no libnuma; it is the same release the fork is based on.
+if [ $stock -eq 1 ]; then
+  if opam switch list --short | grep -qx "$stock_name"; then
+    if [ $force -eq 1 ]; then
+      cowsay "removing existing switch $stock_name"
+      opam switch remove -y "$stock_name"
+    else
+      cowsay "switch $stock_name already exists: keeping it"
+    fi
+  fi
+  if ! opam switch list --short | grep -qx "$stock_name"; then
+    cowsay "creating stock switch $stock_name (ocaml-base-compiler.5.5.0)"
+    opam switch create "$stock_name" ocaml-base-compiler.5.5.0 --no-switch -y
+    if [ -n "$packages" ]; then
+      # shellcheck disable=SC2086
+      opam install --switch "$stock_name" -y $packages
+    fi
+  fi
 fi
 
 # --- Check -----------------------------------------------------------------
@@ -209,3 +254,7 @@ echo "    NUMA nodes on this machine: $nodes"
 [ "$nodes" -ge 2 ] || echo "    (single node: far memory falls back to unbound; use N=0 for FAR-LOCAL runs)"
 [ -z "${OPAMROOT:-}" ] || echo "    opam root:    export OPAMROOT=$OPAMROOT"
 echo "    use it with:  eval \$(opam env --switch $name --set-switch)"
+if [ $stock -eq 1 ]; then
+  echo "    stock switch: $stock_name ($(opam exec --switch "$stock_name" -- ocamlopt -version))"
+  echo "    run both:     ./run.py --stock-switch $stock_name"
+fi

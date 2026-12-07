@@ -72,12 +72,12 @@ commit first, only the committed HEAD is built). Don't use plain
 `opam reinstall ocaml-variants`: it builds without the libnuma flags and fails
 to link. `--force` recreates the switch from scratch.
 
-For the marking-overhead baseline, also make a stock switch:
-
-```sh
-opam switch create stock-5.5.0 ocaml-base-compiler.5.5.0 --no-switch
-opam install --switch stock-5.5.0 -y dune
-```
+The script also creates `stock-5.5.0`, a stock OCaml 5.5.0 switch with the
+same packages, as the baseline for the `STOCK` config
+(`./run.py --stock-switch stock-5.5.0`). `--stock-name` renames it;
+`--no-stock` skips it. Re-running the script keeps switches that already
+exist and only adds what is missing, so on a machine that has only the STRATA
+switch, `./install-switch.sh` just adds the stock one.
 
 ## 2. Method
 

@@ -29,10 +29,17 @@ let open_spans : (int * string, int64 list) Hashtbl.t = Hashtbl.create 64
 let durations : (string, float list) Hashtbl.t = Hashtbl.create 64
 let counters : (string, int * int * int * int) Hashtbl.t = Hashtbl.create 64
 let lost = ref 0
-(* Rarely, read_poll reports a corrupt stream (a consumer/producer race in
-   runtime_events). Then polling stops, the program still runs to the end,
-   and trace.read_errors=1 flags this run's trace as incomplete. *)
+(* The runtime creates its ring file with open + ftruncate (zero-filled),
+   then mmaps it and writes the metadata header; create_cursor copies that
+   header once. Attaching inside that window caches a zero header, and every
+   read_poll then fails with "corrupt stream". So [attach] waits for a
+   complete header, and a read error before any event was consumed re-attaches
+   ([reattaches]; nothing can have been read twice). A read error after
+   events were consumed still stops polling: the program runs to the end and
+   trace.read_errors=1 flags its trace as incomplete. *)
 let read_errors = ref 0
+let reattaches = ref 0
+let events_read = ref 0
 let t_start = ref None
 let series = ref None
 
@@ -130,7 +137,8 @@ let report () =
       Printf.printf "numa.%s_peak_pages=%d\n" node (Hashtbl.find numa_peak node))
     (keys numa_peak);
   Printf.printf "trace.lost_events=%d\n" !lost;
-  Printf.printf "trace.read_errors=%d\n" !read_errors
+  Printf.printf "trace.read_errors=%d\n" !read_errors;
+  Printf.printf "trace.reattaches=%d\n" !reattaches
 
 let () =
   let rest = ref false in
@@ -170,23 +178,48 @@ let () =
       | 0, _ -> ()
       | _, st -> exited := Some st
   in
+  let ring_file = Filename.concat dir (string_of_int pid ^ ".events") in
+  (* The ring's metadata header (struct runtime_events_metadata_header: eight
+     uint64s) is complete once version, ring_size_elements and
+     custom_events_offset (written last) are all set. *)
+  let header_complete () =
+    match In_channel.with_open_bin ring_file (fun ic ->
+        In_channel.really_input_string ic 64) with
+    | Some h ->
+        let field i = Bytes.get_int64_le (Bytes.unsafe_of_string h) (8 * i) in
+        field 0 <> 0L && field 4 <> 0L && field 7 <> 0L
+    | None | exception Sys_error _ -> false
+  in
   let rec attach () =
-    match create_cursor (Some (dir, pid)) with
-    | c -> Some c
-    | exception Failure _ ->
-        if !exited <> None then None
-        else (poll_exit (); Unix.sleepf 0.001; attach ())
+    let try_again () =
+      if !exited <> None then None
+      else (poll_exit (); Unix.sleepf 0.001; attach ())
+    in
+    if not (header_complete ()) then try_again ()
+    else match create_cursor (Some (dir, pid)) with
+      | c -> Some c
+      | exception Failure _ -> try_again ()
   in
   (match attach () with
    | None ->
        prerr_endline "far_trace: could not attach to the program's events"
-   | Some cursor ->
-       let poll () =
+   | Some c ->
+       let cursor = ref c in
+       let rec poll () =
          if !read_errors = 0 then
-           try ignore (read_poll cursor callbacks None)
-           with Failure msg ->
-             incr read_errors;
-             prerr_endline ("far_trace: " ^ msg ^ "; trace incomplete")
+           match read_poll !cursor callbacks None with
+           | n -> events_read := !events_read + n
+           | exception Failure msg when !events_read = 0 && !reattaches < 100 ->
+               (* Nothing consumed yet: attach afresh. *)
+               ignore msg;
+               incr reattaches;
+               free_cursor !cursor;
+               (match attach () with
+                | Some c -> cursor := c; poll ()
+                | None -> incr read_errors)
+           | exception Failure msg ->
+               incr read_errors;
+               prerr_endline ("far_trace: " ^ msg ^ "; trace incomplete")
        in
        let last_numa = ref 0. in
        while !exited = None do
@@ -197,7 +230,7 @@ let () =
          if !exited = None then Unix.sleepf 0.001
        done;
        poll ();
-       free_cursor cursor);
+       free_cursor !cursor);
   let status = match !exited with
     | Some st -> st
     | None -> snd (Unix.waitpid [] pid) in

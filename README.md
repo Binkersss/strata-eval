@@ -135,5 +135,9 @@ perf events, compiler pin), `runs.jsonl` (one object per run: config, params,
 Notes:
 - The runtime_events ring is capped at `e=20` (8 MiB/domain); larger values
   make the runtime or the consumer fail.
-- A trace run with `trace.read_errors=1` hit a rare runtime_events read race:
-  its timings are fine, its trace is incomplete; drop it in analysis.
+- `far_trace` waits for the runtime to finish writing its ring's metadata
+  before attaching: attaching earlier cached a zeroed header and made every
+  read fail ("corrupt stream"), which is what `trace.read_errors=1` used to
+  flag. `trace.read_errors` should now stay 0; if it is 1, that run's trace is
+  incomplete (its timings are fine) and analyze.py drops it.
+  `trace.reattaches` counts the fallback re-attach before any event was read.

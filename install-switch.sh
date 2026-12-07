@@ -44,7 +44,6 @@ rebuild=0
 here=$(cd "$(dirname "$0")" && pwd)
 
 die() { echo "install-switch: $*" >&2; exit 1; }
-say() { echo "==> $*"; }
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -79,7 +78,7 @@ opam_minor=$(opam --version | cut -d. -f2)
 [ -d "${OPAMROOT:-$HOME/.opam}" ] \
   || die "no opam root at ${OPAMROOT:-$HOME/.opam}: run 'opam init" \
          "--disable-sandboxing' (with OPAMROOT set, see README.md)"
-say "opam root: ${OPAMROOT:-$HOME/.opam}"
+cowsay "opam root: ${OPAMROOT:-$HOME/.opam}"
 
 cc=${CC:-cc}
 command -v "$cc" >/dev/null 2>&1 || die "no C compiler ($cc) found"
@@ -107,14 +106,14 @@ if [ -n "$numa_prefix" ]; then
     || die "NUMA_PREFIX=$numa_prefix has no include/numa.h"
   ls "$numa_prefix"/lib/libnuma.so* >/dev/null 2>&1 \
     || die "$numa_prefix has no lib/libnuma.so"
-  say "libnuma from: $numa_prefix"
+  cowsay "libnuma from: $numa_prefix"
   # gcc and clang read CPATH/LIBRARY_PATH; opam passes them to ./configure.
   CPATH=$numa_prefix/include${CPATH:+:$CPATH}
   LIBRARY_PATH=$numa_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}
   export CPATH LIBRARY_PATH
   numa_ldflags="-L$numa_prefix/lib -Wl,-rpath,$numa_prefix/lib "
 else
-  say "libnuma from: the system"
+  cowsay "libnuma from: the system"
 fi
 
 tmp=$(mktemp -d)
@@ -148,7 +147,7 @@ fi
 [ $force -eq 1 ] && [ $rebuild -eq 1 ] && die "--force or --rebuild, not both"
 if opam switch list --short | grep -qx "$name"; then
   if [ $force -eq 1 ]; then
-    say "removing existing switch $name"
+    cowsay "removing existing switch $name"
     opam switch remove -y "$name"
   elif [ $rebuild -eq 0 ]; then
     die "switch $name already exists (use --rebuild to rebuild it from" \
@@ -159,11 +158,11 @@ elif [ $rebuild -eq 1 ]; then
 fi
 
 if [ $rebuild -eq 0 ]; then
-  say "creating empty switch $name"
+  cowsay "creating empty switch $name"
   opam switch create "$name" --empty --no-switch
 fi
 
-# The fork links libnuma; its opam file does not say so, so pass the same
+# The fork links libnuma; its opam file does not cowsay so, so pass the same
 # flags as README.adoc and CI. opam passes these through to ./configure.
 # LDFLAGS is also baked into the compiler's link command for user programs,
 # so the -rpath reaches every executable it builds.
@@ -171,10 +170,10 @@ LIBS=-lnuma
 LDFLAGS="-Wl,--no-as-needed ${numa_ldflags}-lnuma"
 export LIBS LDFLAGS
 
-say "pinning ocaml-variants to $src"
+cowsay "pinning ocaml-variants to $src"
 opam pin add --switch "$name" -y --no-action --kind=git ocaml-variants "$src"
 
-say "building the compiler (this takes a few minutes)"
+cowsay "building the compiler (this takes a few minutes)"
 if [ $rebuild -eq 1 ]; then
   opam reinstall --switch "$name" -y ocaml-variants
 else
@@ -183,14 +182,14 @@ fi
 
 unset LIBS LDFLAGS
 if [ -n "$packages" ]; then
-  say "installing $packages"
+  cowsay "installing $packages"
   # shellcheck disable=SC2086
   opam install --switch "$name" -y $packages
 fi
 
 # --- Check -----------------------------------------------------------------
 
-say "checking the installed compiler"
+cowsay "checking the installed compiler"
 cat > "$tmp/far.ml" <<'EOF'
 let () =
   let a = Array.make ~far:true 1024 0 in
@@ -205,7 +204,7 @@ EOF
 OCAMLRUNPARAM=N=0 "$tmp/far_native" || die "far-array check failed"
 
 nodes=$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)
-say "done: switch $name ($(opam exec --switch "$name" -- ocamlopt -version))"
+cowsay "done: switch $name ($(opam exec --switch "$name" -- ocamlopt -version))"
 echo "    NUMA nodes on this machine: $nodes"
 [ "$nodes" -ge 2 ] || echo "    (single node: far memory falls back to unbound; use N=0 for FAR-LOCAL runs)"
 [ -z "${OPAMROOT:-}" ] || echo "    opam root:    export OPAMROOT=$OPAMROOT"

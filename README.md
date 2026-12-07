@@ -10,6 +10,23 @@ Needs Linux, opam >= 2.1 (initialised), a C compiler and the libnuma
 development package (`libnuma-dev` / `numactl-devel` / `numactl`; the script
 prints the right command for your distro if it is missing).
 
+To get opam on a general HPC host, it is probably best to use conda to install
+the opam package, and then set `$OPAMROOT` to this repos directory. Of course,
+this approach can be adapted to many different package managers, or even the
+install script provided by OCaml.
+
+```sh
+# From the repository root
+conda create -p ./.conda -c conda-forge opam
+conda activate ./.conda
+
+# Keep opam's switches, packages, and config in this repo
+export OPAMROOT="$PWD/.opam"
+opam init --disable-sandboxing -y
+```
+
+Now you can install our fork of OCaml as an Opam switch.
+
 ```sh
 ./install-switch.sh                         # HExSA-Lab/ocaml, branch STRATA-5.5.0
 ./install-switch.sh --branch STRATA-5.5.0-far-defrag   # another branch

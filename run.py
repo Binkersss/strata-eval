@@ -18,6 +18,11 @@ apart so that tracing never perturbs the timings.
 
 Output: results/<timestamp>/{meta.json,runs.jsonl,series/*.csv}
 Only the Python standard library is used.
+
+Environment (same as install-switch.sh): OPAMROOT, defaulting to this
+repository's .opam when it exists; NUMA_PREFIX, defaulting to $CONDA_PREFIX
+when it has include/numa.h. opam and numactl must be on PATH (e.g. the conda
+env from README.md is active).
 """
 
 import argparse
@@ -60,6 +65,29 @@ PERF_EVENTS = ["cycles", "instructions", "LLC-loads", "LLC-load-misses"]
 # Intel names for loads served by remote vs local DRAM; dropped if absent.
 PERF_NUMA_EVENTS = ["mem_load_l3_miss_retired.remote_dram",
                     "mem_load_l3_miss_retired.local_dram"]
+
+
+def setup_env():
+    """Point opam at the right root and find libnuma, as install-switch.sh
+    does. Returns the libnuma prefix, or None for the system's."""
+    local_root = os.path.join(HERE, ".opam")
+    if not os.environ.get("OPAMROOT") and os.path.isdir(local_root):
+        os.environ["OPAMROOT"] = local_root
+    if not shutil.which("opam"):
+        sys.exit("opam not found on PATH: activate the conda env that has it "
+                 "(see README.md)")
+    prefix = os.environ.get("NUMA_PREFIX")
+    conda = os.environ.get("CONDA_PREFIX")
+    if not prefix and conda and \
+            os.path.exists(os.path.join(conda, "include", "numa.h")):
+        prefix = conda
+    if prefix:
+        # The switch is built with an rpath to libnuma (install-switch.sh);
+        # this only matters for binaries built without it.
+        lib = os.path.join(prefix, "lib")
+        old = os.environ.get("LD_LIBRARY_PATH")
+        os.environ["LD_LIBRARY_PATH"] = lib + (":" + old if old else "")
+    return prefix
 
 
 def sh(cmd, **kw):
@@ -161,6 +189,7 @@ def main():
     if args.trace_reps is None:
         args.trace_reps = 1 if args.quick else 3
 
+    numa_prefix = setup_env()
     nodes = numa_nodes()
     configs = args.configs.split(",")
     if "FAR-REMOTE" in configs and len(nodes) < 2:
@@ -174,6 +203,9 @@ def main():
     stock_bin = build(args.stock_switch, stock=True) if "STOCK" in configs \
         else None
     pin = ["numactl", "--cpunodebind=0"] if shutil.which("numactl") else []
+    if not pin:
+        print("warning: numactl not on PATH: runs are NOT pinned to node 0",
+              file=sys.stderr)
     events = perf_events()
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -182,6 +214,8 @@ def main():
     meta = {
         "started": stamp, "host": platform.node(), "uname": platform.uname(),
         "numa_nodes": nodes, "perf_events": events, "args": vars(args),
+        "opamroot": os.environ.get("OPAMROOT"), "numa_prefix": numa_prefix,
+        "pinned": bool(pin),
         "numactl": sh(["numactl", "-H"]).stdout if pin else None,
         "lscpu": sh(["lscpu"]).stdout if shutil.which("lscpu") else None,
         "switch_pins": sh(["opam", "pin", "list", "--switch",

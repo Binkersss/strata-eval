@@ -11,8 +11,20 @@
 #   --packages "P.."  extra opam packages to install (default: "dune ocamlfind")
 #   --force           delete and recreate the switch if it exists
 #
+# Environment:
+#   OPAMROOT     opam root to use. If unset and this repository has a .opam
+#                directory (see README.md), that one is used; otherwise opam's
+#                default (~/.opam).
+#   NUMA_PREFIX  prefix holding include/numa.h and lib/libnuma.so. If unset,
+#                $CONDA_PREFIX is used when it has include/numa.h (the conda
+#                setup in README.md); otherwise the system's libnuma.
+#   CC           C compiler (default: cc)
+# With a NUMA prefix, the compiler is built with -L/-rpath to it, so every
+# program it builds finds libnuma.so without LD_LIBRARY_PATH.
+#
 # To rebuild after the fork changes:   opam reinstall --switch NAME ocaml-variants
-# (for --local, commit first; opam re-reads the checkout's HEAD).
+# (for --local, commit first; opam re-reads the checkout's HEAD). Run it with
+# the same OPAMROOT/NUMA_PREFIX (or conda env) active.
 #
 # POSIX sh only, so it runs under dash, bash and busybox alike.
 
@@ -25,6 +37,8 @@ local_dir=
 packages="dune ocamlfind"
 force=0
 
+here=$(cd "$(dirname "$0")" && pwd)
+
 die() { echo "install-switch: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
@@ -36,7 +50,7 @@ while [ $# -gt 0 ]; do
     --local) local_dir=$2; shift 2 ;;
     --packages) packages=$2; shift 2 ;;
     --force) force=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -45,14 +59,22 @@ done
 
 [ "$(uname -s)" = Linux ] || die "far memory needs Linux (libnuma, mbind)"
 
+if [ -z "${OPAMROOT:-}" ] && [ -d "$here/.opam" ]; then
+  OPAMROOT=$here/.opam
+  export OPAMROOT
+fi
+
 command -v opam >/dev/null 2>&1 \
-  || die "opam not found: install opam >= 2.1 (https://opam.ocaml.org/doc/Install.html)"
+  || die "opam not found: activate the conda env that has it (README.md)," \
+         "or install opam >= 2.1 (https://opam.ocaml.org/doc/Install.html)"
 opam_major=$(opam --version | cut -d. -f1)
 opam_minor=$(opam --version | cut -d. -f2)
 [ "$opam_major" -gt 2 ] || { [ "$opam_major" -eq 2 ] && [ "$opam_minor" -ge 1 ]; } \
   || die "opam >= 2.1 required (found $(opam --version))"
 [ -d "${OPAMROOT:-$HOME/.opam}" ] \
-  || die "opam is not initialised: run 'opam init' first"
+  || die "no opam root at ${OPAMROOT:-$HOME/.opam}: run 'opam init" \
+         "--disable-sandboxing' (with OPAMROOT set, see README.md)"
+say "opam root: ${OPAMROOT:-$HOME/.opam}"
 
 cc=${CC:-cc}
 command -v "$cc" >/dev/null 2>&1 || die "no C compiler ($cc) found"
@@ -69,12 +91,37 @@ numa_hint() {
   fi
 }
 
+numa_prefix=${NUMA_PREFIX:-}
+if [ -z "$numa_prefix" ] && [ -n "${CONDA_PREFIX:-}" ] \
+   && [ -f "$CONDA_PREFIX/include/numa.h" ]; then
+  numa_prefix=$CONDA_PREFIX
+fi
+numa_ldflags=
+if [ -n "$numa_prefix" ]; then
+  [ -f "$numa_prefix/include/numa.h" ] \
+    || die "NUMA_PREFIX=$numa_prefix has no include/numa.h"
+  ls "$numa_prefix"/lib/libnuma.so* >/dev/null 2>&1 \
+    || die "$numa_prefix has no lib/libnuma.so"
+  say "libnuma from: $numa_prefix"
+  # gcc and clang read CPATH/LIBRARY_PATH; opam passes them to ./configure.
+  CPATH=$numa_prefix/include${CPATH:+:$CPATH}
+  LIBRARY_PATH=$numa_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}
+  export CPATH LIBRARY_PATH
+  numa_ldflags="-L$numa_prefix/lib -Wl,-rpath,$numa_prefix/lib "
+else
+  say "libnuma from: the system"
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-printf '#include <numa.h>\nint main(void){return numa_available();}\n' \
+printf '#include <numa.h>\nint main(void){numa_available();return 0;}\n' \
   > "$tmp/t.c"
-"$cc" "$tmp/t.c" -o "$tmp/t" -lnuma >/dev/null 2>&1 \
-  || die "libnuma headers/library not found: $(numa_hint)"
+# shellcheck disable=SC2086
+"$cc" "$tmp/t.c" -o "$tmp/t" $numa_ldflags -lnuma >/dev/null 2>&1 \
+  || die "libnuma headers/library not found: $(numa_hint)," \
+         "or set NUMA_PREFIX (or activate the conda env with libnuma)"
+"$tmp/t" || die "a program linked with libnuma does not run (libnuma.so not" \
+                "found at run time?)"
 
 if [ -n "$local_dir" ]; then
   [ -d "$local_dir" ] || die "--local: $local_dir is not a directory"
@@ -108,8 +155,10 @@ opam switch create "$name" --empty --no-switch
 
 # The fork links libnuma; its opam file does not say so, so pass the same
 # flags as README.adoc and CI. opam passes these through to ./configure.
+# LDFLAGS is also baked into the compiler's link command for user programs,
+# so the -rpath reaches every executable it builds.
 LIBS=-lnuma
-LDFLAGS="-Wl,--no-as-needed -lnuma"
+LDFLAGS="-Wl,--no-as-needed ${numa_ldflags}-lnuma"
 export LIBS LDFLAGS
 
 say "pinning ocaml-variants to $src"
@@ -145,4 +194,5 @@ nodes=$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)
 say "done: switch $name ($(opam exec --switch "$name" -- ocamlopt -version))"
 echo "    NUMA nodes on this machine: $nodes"
 [ "$nodes" -ge 2 ] || echo "    (single node: far memory falls back to unbound; use N=0 for FAR-LOCAL runs)"
+[ -z "${OPAMROOT:-}" ] || echo "    opam root:    export OPAMROOT=$OPAMROOT"
 echo "    use it with:  eval \$(opam env --switch $name --set-switch)"

@@ -25,15 +25,39 @@ export OPAMROOT="$PWD/.opam"
 opam init --disable-sandboxing -y
 ```
 
+To get libnuma-dev you can install it to the same conda environment.
+
+```sh
+conda install -c conda-forge libnuma numactl
+
+# verify the headers are there
+ls "$CONDA_PREFIX/include/numa.h"
+```
+
+The scripts (`install-switch.sh` and `run.py`) pick this setup up on their
+own, as long as the conda env is active (so `opam` and `numactl` are on
+`PATH`):
+
+- **opam root:** `$OPAMROOT` if set, otherwise this repository's `.opam` if it
+  exists, otherwise opam's default `~/.opam`.
+- **libnuma:** `$NUMA_PREFIX` if set (any prefix with `include/numa.h` and
+  `lib/libnuma.so`), otherwise `$CONDA_PREFIX` if it has `include/numa.h`,
+  otherwise the system's. With a prefix, the compiler is built with
+  `-L`/`-rpath` to it, so the benchmarks (and anything else the switch builds)
+  find `libnuma.so` without `LD_LIBRARY_PATH`.
+
 Now you can install our fork of OCaml as an Opam switch.
 
 ```sh
+./install-switch.sh --branch STRATA-5.5.0-instrument-gc   # what the eval needs
 ./install-switch.sh                         # HExSA-Lab/ocaml, branch STRATA-5.5.0
-./install-switch.sh --branch STRATA-5.5.0-far-defrag   # another branch
 ./install-switch.sh --local ../STRATA-5.5.0-gc-semantics  # a local checkout's
                                                           # committed HEAD
 eval $(opam env --switch strata-5.5.0 --set-switch)
 ```
+
+The far-memory spans and counters in the traces need
+`STRATA-5.5.0-instrument-gc` (or a later branch built on it).
 
 It creates switch `strata-5.5.0` (`--name` to change), pins `ocaml-variants`
 to the fork, builds it linked against libnuma (`LIBS=-lnuma`,

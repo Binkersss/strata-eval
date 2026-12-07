@@ -2,3 +2,5 @@ results/
 bench/_build/
 bench/_build_stock/
 __pycache__/
+.opam/
+.conda/

@@ -10,6 +10,10 @@
 #                     *committed* HEAD is used (uncommitted changes are not)
 #   --packages "P.."  extra opam packages to install (default: "dune ocamlfind")
 #   --force           delete and recreate the switch if it exists
+#   --rebuild         keep the existing switch: re-pin it to --branch/--url
+#                     or --local and rebuild the compiler (and what depends
+#                     on it). Use this, not plain 'opam reinstall', which
+#                     would build without the libnuma flags and fail.
 #
 # Environment:
 #   OPAMROOT     opam root to use. If unset and this repository has a .opam
@@ -22,9 +26,8 @@
 # With a NUMA prefix, the compiler is built with -L/-rpath to it, so every
 # program it builds finds libnuma.so without LD_LIBRARY_PATH.
 #
-# To rebuild after the fork changes:   opam reinstall --switch NAME ocaml-variants
-# (for --local, commit first; opam re-reads the checkout's HEAD). Run it with
-# the same OPAMROOT/NUMA_PREFIX (or conda env) active.
+# To rebuild after the fork changes:   install-switch.sh --rebuild [--branch ..]
+# (for --local, commit first: the checkout's committed HEAD is built).
 #
 # POSIX sh only, so it runs under dash, bash and busybox alike.
 
@@ -36,6 +39,7 @@ url=git+ssh://git@github.com/HExSA-Lab/ocaml.git
 local_dir=
 packages="dune ocamlfind"
 force=0
+rebuild=0
 
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -50,7 +54,8 @@ while [ $# -gt 0 ]; do
     --local) local_dir=$2; shift 2 ;;
     --packages) packages=$2; shift 2 ;;
     --force) force=1; shift ;;
-    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --rebuild) rebuild=1; shift ;;
+    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -140,18 +145,23 @@ fi
 
 # --- Switch ----------------------------------------------------------------
 
+[ $force -eq 1 ] && [ $rebuild -eq 1 ] && die "--force or --rebuild, not both"
 if opam switch list --short | grep -qx "$name"; then
   if [ $force -eq 1 ]; then
     say "removing existing switch $name"
     opam switch remove -y "$name"
-  else
-    die "switch $name already exists (use --force to recreate, or" \
-        "'opam reinstall --switch $name ocaml-variants' to rebuild)"
+  elif [ $rebuild -eq 0 ]; then
+    die "switch $name already exists (use --rebuild to rebuild it from" \
+        "--branch/--local, or --force to recreate it)"
   fi
+elif [ $rebuild -eq 1 ]; then
+  die "--rebuild: no switch $name to rebuild"
 fi
 
-say "creating empty switch $name"
-opam switch create "$name" --empty --no-switch
+if [ $rebuild -eq 0 ]; then
+  say "creating empty switch $name"
+  opam switch create "$name" --empty --no-switch
+fi
 
 # The fork links libnuma; its opam file does not say so, so pass the same
 # flags as README.adoc and CI. opam passes these through to ./configure.
@@ -165,7 +175,11 @@ say "pinning ocaml-variants to $src"
 opam pin add --switch "$name" -y --no-action --kind=git ocaml-variants "$src"
 
 say "building the compiler (this takes a few minutes)"
-opam install --switch "$name" -y ocaml-variants
+if [ $rebuild -eq 1 ]; then
+  opam reinstall --switch "$name" -y ocaml-variants
+else
+  opam install --switch "$name" -y ocaml-variants
+fi
 
 unset LIBS LDFLAGS
 if [ -n "$packages" ]; then

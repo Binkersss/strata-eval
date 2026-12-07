@@ -66,9 +66,11 @@ to the fork, builds it linked against libnuma (`LIBS=-lnuma`,
 really is far. Any opam package then installs on top as usual, so larger
 programs build like with any other compiler.
 
-After the fork changes: `opam reinstall --switch strata-5.5.0 ocaml-variants`
-(for `--local`, commit first: only the committed HEAD is built). `--force`
-recreates the switch from scratch.
+After the fork changes, rebuild the existing switch with
+`./install-switch.sh --rebuild --branch ...` (or `--rebuild --local DIR`;
+commit first, only the committed HEAD is built). Don't use plain
+`opam reinstall ocaml-variants`: it builds without the libnuma flags and fails
+to link. `--force` recreates the switch from scratch.
 
 For the marking-overhead baseline, also make a stock switch:
 

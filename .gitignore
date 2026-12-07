@@ -1,0 +1,4 @@
+results/
+bench/_build/
+bench/_build_stock/
+__pycache__/

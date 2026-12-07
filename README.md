@@ -1,0 +1,96 @@
+# STRATA far-memory evaluation
+
+Measures what far placement costs **beyond the socket interconnect** —
+migration, promotion into far memory, the marking check, far defragmentation —
+compared with running the same program entirely in near memory.
+
+## 1. Install the STRATA compiler as an opam switch
+
+Needs Linux, opam >= 2.1 (initialised), a C compiler and the libnuma
+development package (`libnuma-dev` / `numactl-devel` / `numactl`; the script
+prints the right command for your distro if it is missing).
+
+```sh
+./install-switch.sh                         # HExSA-Lab/ocaml, branch STRATA-5.5.0
+./install-switch.sh --branch STRATA-5.5.0-far-defrag   # another branch
+./install-switch.sh --local ../STRATA-5.5.0-gc-semantics  # a local checkout's
+                                                          # committed HEAD
+eval $(opam env --switch strata-5.5.0 --set-switch)
+```
+
+It creates switch `strata-5.5.0` (`--name` to change), pins `ocaml-variants`
+to the fork, builds it linked against libnuma (`LIBS=-lnuma`,
+`LDFLAGS=-Wl,--no-as-needed -lnuma`, as in the fork's README and CI), installs
+`dune` and `ocamlfind` (`--packages` to change), and checks that a far array
+really is far. Any opam package then installs on top as usual, so larger
+programs build like with any other compiler.
+
+After the fork changes: `opam reinstall --switch strata-5.5.0 ocaml-variants`
+(for `--local`, commit first: only the committed HEAD is built). `--force`
+recreates the switch from scratch.
+
+For the marking-overhead baseline, also make a stock switch:
+
+```sh
+opam switch create stock-5.5.0 ocaml-base-compiler.5.5.0 --no-switch
+opam install --switch stock-5.5.0 -y dune
+```
+
+## 2. Method
+
+| Config       | Far annotations | Far region      | Difference measures              |
+|--------------|-----------------|-----------------|----------------------------------|
+| `NEAR`       | off             | —               | baseline                         |
+| `FAR-LOCAL`  | on              | node 0 (`N=0`)  | `FAR-LOCAL − NEAR`: runtime mechanism |
+| `FAR-REMOTE` | on              | node 1 (`N=1`)  | `FAR-REMOTE − FAR-LOCAL`: interconnect |
+| `STOCK`      | (stock OCaml)   | —               | `NEAR − STOCK`: marking check    |
+
+All runs are pinned to node 0's CPUs (`numactl --cpunodebind=0`). `FAR-LOCAL`
+works on a single-node machine, so everything but `FAR-REMOTE` can be developed
+on a laptop. `--f 1,0` adds the automatic-migration threshold as a sweep.
+
+Timing runs (under `perf stat` if available) and trace runs (under
+`far_trace`) are separate, so tracing never perturbs timings.
+
+## 3. Benchmarks (`bench/bench.ml`)
+
+| Bench          | Measures                                                        |
+|----------------|-----------------------------------------------------------------|
+| `stream`       | sequential read bandwidth                                       |
+| `gather`       | independent random reads                                        |
+| `chase_int`    | dependent random reads (latency)                                |
+| `chase_boxed`  | pointer chase through boxed nodes; `build_s` includes promotion |
+| `boxed_store`  | storing fresh values at `--rate`: promotion, remembered set, edges |
+| `old_into_far` | linking old near data from far: marking-triggered migration; `--ballast` grows the heap, `--compact` uses `Gc.compact` |
+| `frag`         | mixed-size alloc/free then compaction: far defragmentation      |
+
+`bench.exe NAME [--far] [--size N] [--iters N] ...` prints `key=value` lines;
+`kernel_s` is the measured part. The same sources build with stock OCaml
+(`FAR_COMPAT=stock dune build`), with `--far` refused.
+
+`far_trace.exe [--series FILE] -- PROG ARGS` runs PROG with runtime_events
+and reports per-phase span totals/max/p50/p99 (e.g. `far_migrate`,
+`compaction_evacuate_far`, `compaction_forward`, `minor`), counter
+sums/max/last (e.g. `far_edges`, `far_migrated_words`, `far_promoted_words`,
+`far_heap_live_words`), and peak resident pages per NUMA node. The far
+spans/counters need the instrumented runtime (fork branch with the
+runtime_events commit).
+
+## 4. Running
+
+```sh
+./run.py --quick                          # smoke test (~5 min)
+./run.py                                  # full matrix, 10 timing + 3 trace reps
+./run.py --bench old_into_far --f 1,0 --stock-switch stock-5.5.0
+```
+
+Results go to `results/<timestamp>/`: `meta.json` (machine, NUMA layout,
+perf events, compiler pin), `runs.jsonl` (one object per run: config, params,
+`wall_s`, the benchmark's and far_trace's keys, `perf.*`), and `series/*.csv`
+(heap sizes over time from trace runs).
+
+Notes:
+- The runtime_events ring is capped at `e=20` (8 MiB/domain); larger values
+  make the runtime or the consumer fail.
+- A trace run with `trace.read_errors=1` hit a rare runtime_events read race:
+  its timings are fine, its trace is incomplete; drop it in analysis.

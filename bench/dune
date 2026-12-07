@@ -1,0 +1,15 @@
+; Far_compat hides the fork's [?far] arguments so the same benchmarks build
+; with a stock OCaml 5.5 (for the marking-overhead baseline):
+;   FAR_COMPAT=stock dune build    (stock compiler)
+;   dune build                     (STRATA fork, the default)
+
+(rule
+ (target far_compat.ml)
+ (deps far_compat_fork.ml far_compat_stock.ml)
+ (action
+  (copy far_compat_%{env:FAR_COMPAT=fork}.ml far_compat.ml)))
+
+(executables
+ (names bench far_trace)
+ (modules bench far_trace far_compat)
+ (libraries unix runtime_events))

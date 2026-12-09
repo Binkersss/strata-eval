@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the far-memory microbenchmark matrix and record one JSON line per run.
 
-    ./run.py [--quick] [--bench B,...] [--configs C,...] [--f 1,0]
+    ./run.py [--quick] [--suite full|migration] [--bench B,...] [--configs C,...] [--f 1,0]
              [--reps N] [--trace-reps N] [--switch S] [--stock-switch S]
 
 Configurations (every run is pinned to the CPUs of node 0):
@@ -59,6 +59,19 @@ MATRIX = [
     ("old_into_far", {"size": 1 << 16, "iters": 20, "ballast": 0,
                       "compact": True}),
     ("frag", {"size": 1 << 16, "iters": 10}),
+]
+
+# --suite migration: does the far heap's migration add work beyond what
+# placing the data far needs? Each old_into_far point runs migrating (old
+# near lists linked from far memory, moved by marking-triggered compaction)
+# and direct (the no-migration oracle: same lists built straight into far
+# memory). Direct points run in the FAR configs only. Ballast grows the near
+# heap that each compaction forwards.
+MIGRATION_MATRIX = [
+    ("old_into_far", {"size": s, "iters": 20, "ballast": b, "direct": d})
+    for s, b in ((1 << 14, 0), (1 << 16, 0), (1 << 18, 0),
+                 (1 << 16, 64), (1 << 16, 256))
+    for d in (False, True)
 ]
 
 PERF_EVENTS = ["cycles", "instructions", "LLC-loads", "LLC-load-misses"]
@@ -163,6 +176,13 @@ def bench_args(bench, params, far):
         a += ["--ballast", str(params["ballast"])]
     if params.get("compact"):
         a += ["--compact"]
+    if params.get("direct"):
+        a += ["--direct"]
+    if bench == "old_into_far":
+        # About 2^26 steady-state reads whatever the size, so access_s is
+        # long enough to time.
+        a += ["--access",
+              str(max(5, (1 << 26) // (params["size"] * params["iters"])))]
     if far:
         a += ["--far"]
     return a
@@ -173,6 +193,9 @@ def main():
                                  formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--switch", default="strata-5.5.0")
     ap.add_argument("--stock-switch", help="opam switch with stock OCaml 5.5")
+    ap.add_argument("--suite", choices=["full", "migration"], default="full",
+                    help="full: the whole matrix; migration: migrating vs "
+                    "direct-to-far old_into_far (migration overhead)")
     ap.add_argument("--bench", help="comma-separated benchmarks to run")
     ap.add_argument("--configs", default="NEAR,FAR-LOCAL,FAR-REMOTE,STOCK")
     ap.add_argument("--f", default="1",
@@ -226,15 +249,17 @@ def main():
     with open(os.path.join(outdir, "meta.json"), "w") as f:
         json.dump(meta, f, indent=2, default=str)
 
-    matrix = MATRIX
+    matrix = MIGRATION_MATRIX if args.suite == "migration" else MATRIX
     if args.bench:
         keep = args.bench.split(",")
         matrix = [m for m in matrix if m[0] in keep]
 
     runs = open(os.path.join(outdir, "runs.jsonl"), "w")
-    per_point = sum(len(thresholds) if c.startswith("FAR") else 1
-                    for c in configs)
-    total = len(matrix) * per_point * (args.reps + args.trace_reps)
+    def point_runs(params):
+        return sum(len(thresholds) if c.startswith("FAR")
+                   else (0 if params.get("direct") else 1) for c in configs)
+    total = sum(point_runs(p) for _, p in matrix) * \
+        (args.reps + args.trace_reps)
     n = 0
     for bench, params in matrix:
         if args.quick:
@@ -243,6 +268,8 @@ def main():
                 params["ballast"] //= 16
         for config in configs:
             far = config.startswith("FAR")
+            if params.get("direct") and not far:
+                continue  # building straight into far needs far memory
             bench_exe, trace_exe = stock_bin if config == "STOCK" \
                 else fork_bin
             for f in thresholds:
@@ -292,7 +319,8 @@ def main():
                         runs.write(json.dumps(rec) + "\n")
                         runs.flush()
                         status = "ok" if r.returncode == 0 else "FAILED"
-                        print(f"[{n}/{total}] {bench} {config} f={f} {mode}"
+                        tag = " direct" if params.get("direct") else ""
+                        print(f"[{n}/{total}] {bench}{tag} {config} f={f} {mode}"
                               f" #{rep}: {rec.get('kernel_s', '-')} s {status}",
                               flush=True)
     runs.close()

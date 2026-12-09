@@ -1,7 +1,7 @@
 (* Far-memory microbenchmarks.
 
    bench NAME [--far] [--size N] [--iters N] [--rate R] [--ballast MB]
-              [--compact] [--seed S]
+              [--compact] [--direct] [--access N] [--seed S]
 
    Every benchmark runs the same code with or without [--far]; only the
    placement of its main array changes. Output is one [key=value] per line
@@ -17,7 +17,12 @@
                 --rate (promotion into far memory, remembered set)
    old_into_far links old near structures from the array, then allocates
                 until major cycles end (marking-triggered migration), or
-                calls Gc.compact with --compact
+                calls Gc.compact with --compact. With --direct (the
+                no-migration oracle), each cell is stored into the far array
+                while still young, so the minor GC promotes it straight into
+                far memory: same final placement, no migration. Then
+                --access traversals of all the lists time steady-state reads
+                (access_s).
    frag         allocates and drops arrays of mixed sizes, then compacts
                 (far defragmentation) *)
 
@@ -28,6 +33,8 @@ let iters = ref 0
 let rate = ref 0.1
 let ballast_mb = ref 0
 let compact = ref false
+let direct = ref false
+let access = ref 5
 let seed = ref 42
 
 let out k v = Printf.printf "%s=%s\n" k v
@@ -191,27 +198,77 @@ let ballast () =
 let old_into_far ~far ~size ~iters =
   let keep = ballast () in
   let slots = Far_compat.make ~far iters [] in
+  (* Both variants build each list the same way, through an array slot, so
+     they pay the same write barrier per cell. The migrating variant builds
+     in a near slot and links the (then old, near) list from the far array
+     afterwards; the direct variant builds in the far slot itself. *)
+  let tmp = Array.make 1 [] in
+  let build_s = ref 0. and gc_s = ref 0. in
   let (), t =
     time (fun () ->
         for r = 0 to iters - 1 do
-          let l = List.init size (fun i -> ref i) in
-          Gc.major ();                     (* [l] is now old and near *)
-          slots.(r) <- l;
-          if !compact then Gc.compact ()
-          else begin
-            (* End two major cycles without forcing a compaction: the first
-               that marks [slots] finds the pointer, and its end runs the
-               marking-triggered migration, as a natural cycle end would.
-               (Short-lived churn alone barely drives the major GC.) *)
-            Gc.major ();
-            Gc.major ()
-          end
+          let (), b =
+            time (fun () ->
+                if !direct then
+                  for i = size - 1 downto 0 do
+                    slots.(r) <- ref i :: slots.(r)
+                  done
+                else begin
+                  tmp.(0) <- [];
+                  for i = size - 1 downto 0 do
+                    tmp.(0) <- ref i :: tmp.(0)
+                  done
+                end)
+          in
+          build_s := !build_s +. b;
+          let (), g =
+            time (fun () ->
+                Gc.major ();               (* the list is now old *)
+                if not !direct then begin
+                  slots.(r) <- tmp.(0);     (* ... and near: link it *)
+                  tmp.(0) <- []
+                end;
+                if !compact then Gc.compact ()
+                else begin
+                  (* End two major cycles without forcing a compaction: the
+                     first that marks [slots] finds the pointer, and its end
+                     runs the marking-triggered migration, as a natural
+                     cycle end would. (Short-lived churn alone barely drives
+                     the major GC.) *)
+                  Gc.major ();
+                  Gc.major ()
+                end)
+          in
+          gc_s := !gc_s +. g
         done)
   in
-  if far then
-    out "list_far"
-      (string_of_bool (Far_compat.is_far_value slots.(iters - 1)));
+  let compactions = (Gc.quick_stat ()).compactions in
+  (* Steady state: read every cell of every list, [--access] times. *)
+  let s, a =
+    time (fun () ->
+        let s = ref 0 in
+        for _ = 1 to !access do
+          Array.iter (List.iter (fun c -> s := !s + !c)) slots
+        done;
+        !s)
+  in
+  if far then begin
+    let last l = List.nth l (List.length l - 1) in
+    out "list_far" (string_of_bool (Far_compat.is_far_value slots.(iters - 1)));
+    out "cell_far"
+      (string_of_bool (Far_compat.is_far_value (last slots.(iters - 1))));
+    out "first_list_far" (string_of_bool (Far_compat.is_far_value slots.(0)))
+  end;
+  out "direct" (string_of_bool !direct);
+  outi "access_traversals" !access;
+  (* Words reachable from far: a cons (3 words) and a ref (2) per cell. *)
+  outi "far_reachable_words" (size * iters * 5);
   outi "ballast_words" (List.length keep * 3);
+  outi "kernel_compactions" compactions;
+  outi "checksum" s;
+  outf "build_s" !build_s;
+  outf "gc_s" !gc_s;
+  outf "access_s" a;
   outf "kernel_s" t
 
 let frag ~far ~size ~iters =
@@ -251,6 +308,10 @@ let () =
       "--rate", Arg.Set_float rate, "R store probability (boxed_store)";
       "--ballast", Arg.Set_int ballast_mb, "MB live near data (old_into_far)";
       "--compact", Arg.Set compact, " use Gc.compact (old_into_far)";
+      "--direct", Arg.Set direct,
+      " build straight into far memory, no migration (old_into_far)";
+      "--access", Arg.Set_int access,
+      "N steady-state traversals after the build (old_into_far)";
       "--seed", Arg.Set_int seed, "S random seed" ]
     (fun s -> name := s)
     "bench NAME [options]";

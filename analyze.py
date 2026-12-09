@@ -23,6 +23,17 @@ results/<timestamp>/analysis):
   marking.pdf                 NEAR vs STOCK: cost of the marking check
   occupancy_<bench>.pdf       near vs far live heap over time
 
+With run.py --suite migration (migrating vs direct-to-far old_into_far):
+  migration.csv / .tex        per point and far config: migrating vs direct
+                              kernel/GC/access time, compactions, empty
+                              compactions, migrated / far-reachable words
+  migration_overhead.pdf      time migrating adds over the no-migration
+                              oracle, split into far_migrate, the rest of
+                              compaction, and unattributed
+  migration_per_compaction.pdf words moved per compaction, relative to one
+                              round's list (1.0 = each value moved once)
+  migration_access.pdf        steady-state reads after migration vs direct
+
 Medians and CIs are over the timing runs; GC figures use the trace runs.
 Runs that failed, and trace runs with trace.read_errors=1, are dropped (and
 counted in the report). Tables need only the Python standard library;
@@ -566,6 +577,229 @@ def fig_occupancy(plt, runs, resdir, outdir, made):
         plt.close(fig)
 
 
+
+# ------------------------------------------------------- migration suite
+
+def mig_runs(runs):
+    """{(base point, config): {"migrate"|"direct": {mode: [runs]}}} for the
+    old_into_far runs of --suite migration (params carry "direct")."""
+    g = collections.defaultdict(
+        lambda: {"migrate": collections.defaultdict(list),
+                 "direct": collections.defaultdict(list)})
+    for r in runs:
+        p = r["params"]
+        if r["bench"] != "old_into_far" or "direct" not in p \
+                or not r["config"].startswith("FAR"):
+            continue
+        base = json.dumps({k: v for k, v in p.items() if k != "direct"},
+                          sort_keys=True)
+        g[(base, r["config"])]["direct" if p["direct"] else "migrate"][
+            r["mode"]].append(r)
+    return {k: v for k, v in g.items() if v["migrate"] and v["direct"]}
+
+
+def mig_label(base):
+    p = json.loads(base)
+    s = p["size"]
+    lab = f"2^{s.bit_length() - 1}" if s & (s - 1) == 0 else str(s)
+    return lab + " cells" + (f", {p['ballast']}MB ballast"
+                             if p.get("ballast") else "")
+
+
+def mig_order(base):
+    p = json.loads(base)
+    return (p.get("ballast", 0), p["size"])
+
+
+def vals(rs, key, default=None):
+    return [r.get(key, default) for r in rs if r.get(key, default) is not None]
+
+
+def migration_table(runs, nboot, rng, outdir):
+    g = mig_runs(runs)
+    if not g:
+        return {}
+    rows, out = [], {}
+    for (base, cfg) in sorted(g, key=lambda k: (mig_order(k[0]),
+                                                CONFIG_ORDER.index(k[1]))):
+        m, d = g[(base, cfg)]["migrate"], g[(base, cfg)]["direct"]
+        res = {}
+        for key in ("kernel_s", "gc_s", "build_s", "access_s"):
+            a, b = vals(m["timing"], key), vals(d["timing"], key)
+            med_a, med_b = median(a), median(b)
+            ov = med_a / med_b - 1 if med_b else float("nan")
+            lo, hi = boot_ratio_ci(a, b, nboot, rng)
+            res[key] = (med_a, med_b, ov, lo, hi)
+        tm, td = m["trace"], d["trace"]
+        reach = median(vals(tm, "far_reachable_words"))
+        res["compactions"] = median(vals(tm, "trace.compaction.count", 0))
+        res["direct_compactions"] = median(vals(td, "trace.compaction.count",
+                                                0))
+        res["empty"] = median(vals(tm, "trace.far_migrated_words.zeros", 0))
+        res["ratio"] = median(vals(tm, "trace.far_migrated_words.sum", 0)) \
+            / reach if reach else float("nan")
+        res["far_migrate_s"] = median(vals(tm, "trace.far_migrate.total_s",
+                                           0.0))
+        res["compaction_s"] = median(vals(tm, "trace.compaction.total_s", 0.0))
+        res["max_pause_s"] = median(vals(tm, "trace.compaction.max_s", 0.0))
+        res["all_far"] = all(r.get("cell_far") and r.get("first_list_far")
+                             for r in m["timing"] + d["timing"])
+        out[(base, cfg)] = res
+        k, gcs, acc = res["kernel_s"], res["gc_s"], res["access_s"]
+        rows.append([mig_label(base), cfg, len(m["timing"]), len(d["timing"]),
+                     fmt(k[1]), fmt(k[0]), fmt(k[0] - k[1]),
+                     fmt(k[2] * 100), fmt(k[3] * 100), fmt(k[4] * 100),
+                     fmt(gcs[2] * 100), fmt(acc[2] * 100), fmt(acc[3] * 100),
+                     fmt(acc[4] * 100), fmt(res["far_migrate_s"]),
+                     fmt(res["compaction_s"]), fmt(res["max_pause_s"]),
+                     fmt(res["compactions"]), fmt(res["direct_compactions"]),
+                     fmt(res["empty"]), fmt(res["ratio"]), res["all_far"]])
+    header = ["point", "config", "n_mig", "n_direct", "direct_kernel_s",
+              "migrate_kernel_s", "added_s", "added_pct", "ci_lo_pct",
+              "ci_hi_pct", "gc_added_pct", "access_diff_pct", "access_ci_lo",
+              "access_ci_hi", "far_migrate_s", "compaction_s",
+              "max_compaction_pause_s", "compactions", "direct_compactions",
+              "empty_compactions", "migrated_per_reachable", "all_far"]
+    write_csv(os.path.join(outdir, "migration.csv"), header, rows)
+    tex_cols = [0, 1, 4, 5, 7, 11, 17, 19, 20]
+    write_tex(os.path.join(outdir, "migration.tex"),
+              ["point", "config", "direct s", "migrating s", "added %",
+               "access diff %", "compactions", "empty", "moved/reachable"],
+              [[r[i] for i in tex_cols] for r in rows],
+              "old_into_far, migrating vs built straight into far memory "
+              "(the no-migration oracle): time migration adds, steady-state "
+              "access difference, compactions that moved nothing, and words "
+              "moved per far-reachable word (1 = each value moved once).")
+    return out
+
+
+def fig_mig_overhead(plt, mig, outdir, made):
+    """Per point and far config: total time added over the oracle (dot, with
+    CI) and what the traces attribute it to (stacked bars)."""
+    cfgs = [c for c in ("FAR-LOCAL", "FAR-REMOTE")
+            if any(k[1] == c for k in mig)]
+    bases = sorted({k[0] for k in mig}, key=mig_order)
+    fig, axes = plt.subplots(1, len(cfgs), sharey=True, squeeze=False,
+                             figsize=(3.4 * len(cfgs), 0.45 * len(bases) + 1.2))
+    parts = [("far_migrate", SERIES[1]), ("rest of compaction", SERIES[0]),
+             ("unattributed", GRID)]
+    for ax, cfg in zip(axes[0], cfgs):
+        for j, base in enumerate(bases):
+            res = mig.get((base, cfg))
+            if not res:
+                continue
+            k = res["kernel_s"]
+            added = k[0] - k[1]
+            fm = res["far_migrate_s"]
+            rest = max(0.0, res["compaction_s"] - fm)
+            other = added - fm - rest
+            left = 0.0
+            for (name, color), w in zip(parts, (fm, rest, max(0.0, other))):
+                ax.barh(j, w, left=left, height=0.6, color=color,
+                        edgecolor="white", linewidth=1,
+                        label=name if j == 0 else None)
+                left += w
+            lo, hi = k[1] * (1 + k[3]), k[1] * (1 + k[4])
+            ax.errorbar([added], [j],
+                        xerr=[[max(0, added - (lo - k[1]))],
+                              [max(0, (hi - k[1]) - added)]],
+                        fmt="o", color=TEXT, markersize=4, elinewidth=0.8,
+                        capsize=2, label="measured total" if j == 0 else None)
+            ax.annotate(f"{k[2] * 100:+.0f}%",
+                        (max(left, k[1] * (1 + k[4]) - k[1]
+                             if k[4] == k[4] else added), j),
+                        xytext=(6, 0), textcoords="offset points",
+                        va="center", fontsize=7, color=TEXT2)
+        ax.axvline(0, color=TEXT2, linewidth=0.8)
+        ax.set_title(cfg, loc="left")
+        ax.set_xlabel("time added vs direct-to-far (s)")
+    axes[0][0].set_yticks(range(len(bases)), [mig_label(b) for b in bases])
+    axes[0][0].invert_yaxis()
+    for ax in axes[0]:
+        ax.margins(x=0.15)
+    fig.legend(*axes[0][0].get_legend_handles_labels(), fontsize=7,
+               loc="upper center", ncol=4, bbox_to_anchor=(0.5, 0.0))
+    fig.suptitle("What migrating costs over the no-migration oracle "
+                 "(old_into_far, 20 rounds)", x=0.02, y=1.04, ha="left",
+                 fontsize=10)
+    save(fig, outdir, "migration_overhead.pdf", made)
+    plt.close(fig)
+
+
+def fig_mig_per_compaction(plt, runs, resdir, outdir, made):
+    """Words moved by each compaction / words in one round's list: 1.0 means
+    each compaction moves exactly the new list, nothing twice, nothing
+    wasted (0 would be an empty compaction)."""
+    seen = {}
+    for r in runs:
+        p = r["params"]
+        if r["bench"] == "old_into_far" and p.get("direct") is False \
+                and r["config"] == "FAR-LOCAL" and r["mode"] == "trace" \
+                and r.get("series"):
+            base = json.dumps({k: v for k, v in p.items() if k != "direct"},
+                              sort_keys=True)
+            seen.setdefault(base, r)
+    if not seen:
+        return
+    fig, ax = plt.subplots(figsize=(5.6, 2.6))
+    for i, base in enumerate(sorted(seen, key=mig_order)[:len(SERIES)]):
+        r = seen[base]
+        path = os.path.join(resdir, r["series"])
+        if not os.path.exists(path):
+            continue
+        per_round = r["params"]["size"] * 5
+        ys = []
+        with open(path) as f:
+            for row in csv.DictReader(f):
+                if row["counter"] == "far_migrated_words":
+                    ys.append(int(row["value"]) / per_round)
+        ax.plot(range(1, len(ys) + 1), ys, color=SERIES[i], marker="o",
+                markersize=3, label=mig_label(base))
+    ax.axhline(1, color=TEXT2, linewidth=0.8, linestyle="--")
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("compaction (lines overlap when every point moves "
+                  "exactly one list)")
+    ax.xaxis.set_major_locator(
+        plt.matplotlib.ticker.MaxNLocator(integer=True))
+    ax.set_ylabel("words moved / one list")
+    ax.set_title("Each compaction moves only the new list (FAR-LOCAL)",
+                 loc="left")
+    ax.legend(fontsize=7)
+    save(fig, outdir, "migration_per_compaction.pdf", made)
+    plt.close(fig)
+
+
+def fig_mig_access(plt, mig, outdir, made):
+    cfgs = [c for c in ("FAR-LOCAL", "FAR-REMOTE")
+            if any(k[1] == c for k in mig)]
+    bases = sorted({k[0] for k in mig}, key=mig_order)
+    fig, ax = plt.subplots(figsize=(5.6, 0.32 * len(bases) * len(cfgs) + 1))
+    h = 0.8 / len(cfgs)
+    for i, cfg in enumerate(cfgs):
+        ys, xs, err = [], [], [[], []]
+        for j, base in enumerate(bases):
+            a = mig.get((base, cfg), {}).get("access_s",
+                                              (0, 0) + (float("nan"),) * 3)
+            ys.append(j + (i - (len(cfgs) - 1) / 2) * h)
+            xs.append(a[2] * 100)
+            err[0].append(max(0, (a[2] - a[3]) * 100) if a[3] == a[3] else 0)
+            err[1].append(max(0, (a[4] - a[2]) * 100) if a[4] == a[4] else 0)
+        ax.barh(ys, xs, height=h * 0.9, color=CONFIG_COLOR[cfg], label=cfg,
+                edgecolor="white", linewidth=1)
+        ax.errorbar(xs, ys, xerr=err, fmt="none", ecolor=TEXT2,
+                    elinewidth=0.8, capsize=2)
+    ax.axvline(0, color=TEXT2, linewidth=0.8)
+    ax.set_yticks(range(len(bases)), [mig_label(b) for b in bases])
+    ax.invert_yaxis()
+    ax.set_xlabel("steady-state read time, migrated vs direct (%), "
+                  "median with 95% CI")
+    ax.set_title("Migrated data reads like data placed far directly",
+                 loc="left")
+    ax.legend(fontsize=8)
+    save(fig, outdir, "migration_access.pdf", made)
+    plt.close(fig)
+
+
 # ------------------------------------------------------------------ main
 
 def main():
@@ -590,6 +824,7 @@ def main():
     overhead = summary(runs, labels, args.boot, rng, outdir)
     decomp = decomposition(runs, labels, outdir)
     gc = gc_table(runs, labels, outdir)
+    mig = migration_table(runs, args.boot, rng, outdir)
 
     made = []
     plt = mpl()
@@ -604,6 +839,10 @@ def main():
         fig_access(plt, runs, labels, fs, outdir, made)
         fig_marking(plt, overhead, labels, outdir, made)
         fig_occupancy(plt, runs, args.resdir, outdir, made)
+        if mig:
+            fig_mig_overhead(plt, mig, outdir, made)
+            fig_mig_per_compaction(plt, runs, args.resdir, outdir, made)
+            fig_mig_access(plt, mig, outdir, made)
 
     # Report
     configs = collections.Counter(r["config"] for r in runs)
@@ -623,8 +862,23 @@ def main():
     for row in decomp:
         print(f"  {row[0]:<40} f={row[1]!s:<2} mech {fmt(row[5], 3):>7}%  "
               f"inter {fmt(row[6], 3):>7}%")
+    if mig:
+        print("\nmigration vs direct-to-far (old_into_far): added time, "
+              "steady-state access, compactions (empty), moved/reachable:")
+        for (base, cfg), res in sorted(mig.items(),
+                                       key=lambda kv: (mig_order(kv[0][0]),
+                                                       kv[0][1])):
+            k, a = res["kernel_s"], res["access_s"]
+            print(f"  {mig_label(base):<28} {cfg:<10} +{fmt(k[2] * 100)}% "
+                  f"[{fmt(k[3] * 100)}, {fmt(k[4] * 100)}]  access "
+                  f"{fmt(a[2] * 100)}%  compactions {fmt(res['compactions'])}"
+                  f" ({fmt(res['empty'])} empty; direct "
+                  f"{fmt(res['direct_compactions'])})  moved/reachable "
+                  f"{fmt(res['ratio'])}"
+                  + ("" if res["all_far"] else "  NOT ALL FAR"))
     print(f"\nwrote {outdir}: summary.csv/.tex, decomposition.csv/.tex, "
-          f"gc.csv" + (", " + ", ".join(made) if made else ""))
+          f"gc.csv" + (", migration.csv/.tex" if mig else "")
+          + (", " + ", ".join(made) if made else ""))
 
 
 if __name__ == "__main__":

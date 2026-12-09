@@ -4,7 +4,9 @@
    while it runs, and prints, as [key=value] lines on stdout:
 
    - per runtime phase (span): trace.<phase>.{count,total_s,max_s,p50_s,p99_s}
-   - per runtime counter: trace.<counter>.{count,sum,max,last}
+   - per runtime counter: trace.<counter>.{count,sum,max,last,zeros}
+     (far_migrated_words is emitted once per compaction, so its [zeros] are
+     compactions that moved nothing into far memory)
    - per-NUMA-node resident pages of PROG, at their peak, from
      /proc/PID/numa_maps: numa.N<k>_peak_pages
    - trace.lost_events, if the ring overflowed (then enlarge it with
@@ -13,8 +15,9 @@
    PROG's own stdout is passed through unchanged, so a benchmark's
    [key=value] lines and these can be collected together.
 
-   With --series, every heap-size counter event is also written to FILE as
-   CSV (time_s,domain,counter,value), for occupancy-over-time plots.
+   With --series, every heap-size and far counter event is also written to
+   FILE as CSV (time_s,domain,counter,value), for occupancy-over-time and
+   per-cycle migration plots.
 
    Only the names from Runtime_events are used, so this builds with a stock
    OCaml as well (for the marking-overhead baseline). *)
@@ -27,7 +30,7 @@ let prog = ref []
 (* Spans: per-domain stack of begin timestamps per phase. *)
 let open_spans : (int * string, int64 list) Hashtbl.t = Hashtbl.create 64
 let durations : (string, float list) Hashtbl.t = Hashtbl.create 64
-let counters : (string, int * int * int * int) Hashtbl.t = Hashtbl.create 64
+let counters : (string, int * int * int * int * int) Hashtbl.t = Hashtbl.create 64
 let lost = ref 0
 (* The runtime creates its ring file with open + ftruncate (zero-filled),
    then mmaps it and writes the metadata header; create_cursor copies that
@@ -64,13 +67,14 @@ let runtime_end dom ts phase =
 let is_series_counter name =
   let has p = String.length name >= String.length p
               && String.sub name 0 (String.length p) = p in
-  has "major_heap" || has "far_heap"
+  has "major_heap" || has "far_"
 
 let runtime_counter dom ts c v =
   let name = runtime_counter_name c in
-  let n, s, m, _ =
-    Option.value ~default:(0, 0, 0, 0) (Hashtbl.find_opt counters name) in
-  Hashtbl.replace counters name (n + 1, s + v, max m v, v);
+  let n, s, m, _, z =
+    Option.value ~default:(0, 0, 0, 0, 0) (Hashtbl.find_opt counters name) in
+  Hashtbl.replace counters name
+    (n + 1, s + v, max m v, v, if v = 0 then z + 1 else z);
   match !series with
   | Some oc when is_series_counter name ->
       let t = ns ts in
@@ -128,10 +132,10 @@ let report () =
       p "p99_s" (percentile ds 0.99))
     (keys durations);
   List.iter (fun name ->
-      let n, s, m, l = Hashtbl.find counters name in
+      let n, s, m, l, z = Hashtbl.find counters name in
       Printf.printf "trace.%s.count=%d\ntrace.%s.sum=%d\n\
-                     trace.%s.max=%d\ntrace.%s.last=%d\n"
-        name n name s name m name l)
+                     trace.%s.max=%d\ntrace.%s.last=%d\ntrace.%s.zeros=%d\n"
+        name n name s name m name l name z)
     (keys counters);
   List.iter (fun node ->
       Printf.printf "numa.%s_peak_pages=%d\n" node (Hashtbl.find numa_peak node))

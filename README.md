@@ -125,7 +125,20 @@ runtime_events commit).
 ./run.py --quick                          # smoke test (~5 min)
 ./run.py                                  # full matrix, 10 timing + 3 trace reps
 ./run.py --bench old_into_far --f 1,0 --stock-switch stock-5.5.0
+./run.py --suite migration                # migration overhead (~15-20 min)
 ```
+
+`--suite migration` checks that the far heap's migration does no
+unnecessary work. Each `old_into_far` point runs twice. The migrating run
+links old near lists from far memory and lets marking-triggered compaction
+move them. The direct run (`--direct`, the no-migration oracle) builds the
+same lists straight into far memory, so they end up placed the same way
+without any migration. `analyze.py` then writes `migration.csv/.tex`,
+`migration_overhead.pdf` (time added over the oracle: `far_migrate`, the
+rest of compaction, unattributed), `migration_per_compaction.pdf` (words
+moved per compaction relative to one list; 1.0 means nothing moves twice)
+and `migration_access.pdf` (steady-state reads, migrated vs direct). Empty
+compactions (`trace.far_migrated_words.zeros`) should be 0.
 
 Results go to `results/<timestamp>/`: `meta.json` (machine, NUMA layout,
 perf events, compiler pin), `runs.jsonl` (one object per run: config, params,

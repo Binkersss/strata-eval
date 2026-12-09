@@ -12,27 +12,27 @@ results/<timestamp>/analysis):
                               FAR-REMOTE - FAR-LOCAL (interconnect), per point
   gc.csv                      median GC phase times and far counters per
                               point and config, from the trace runs
-  overhead.pdf                kernel-time overhead vs NEAR, per point
-  gc_breakdown.pdf            where GC time goes (far migration, far defrag,
+  overhead.png                kernel-time overhead vs NEAR, per point
+  gc_breakdown.png            where GC time goes (far migration, far defrag,
                               compaction forwarding, minor GC, ...)
-  pause_vs_heap.pdf           compaction pause vs heap size (old_into_far)
-  edges_vs_rate.pdf           far-to-near edges and far promotion vs store
+  pause_vs_heap.png           compaction pause vs heap size (old_into_far)
+  edges_vs_rate.png           far-to-near edges and far promotion vs store
                               rate (boxed_store)
-  access.pdf                  bandwidth / latency / misses (stream, gather,
+  access.png                  bandwidth / latency / misses (stream, gather,
                               chase_*)
-  marking.pdf                 NEAR vs STOCK: cost of the marking check
-  occupancy_<bench>.pdf       near vs far live heap over time
+  marking.png                 NEAR vs STOCK: cost of the marking check
+  occupancy_<bench>.png       near vs far live heap over time
 
 With run.py --suite migration (migrating vs direct-to-far old_into_far):
   migration.csv / .tex        per point and far config: migrating vs direct
                               kernel/GC/access time, compactions, empty
                               compactions, migrated / far-reachable words
-  migration_overhead.pdf      time migrating adds over the no-migration
+  migration_overhead.png      time migrating adds over the no-migration
                               oracle, split into far_migrate, the rest of
                               compaction, and unattributed
-  migration_per_compaction.pdf words moved per compaction, relative to one
+  migration_per_compaction.png words moved per compaction, relative to one
                               round's list (1.0 = each value moved once)
-  migration_access.pdf        steady-state reads after migration vs direct
+  migration_access.png        steady-state reads after migration vs direct
 
 Medians and CIs are over the timing runs; GC figures use the trace runs.
 Runs that failed, and trace runs with trace.read_errors=1, are dropped (and
@@ -302,7 +302,7 @@ def mpl():
     except ImportError:
         return None
     plt.rcParams.update({
-        "pdf.fonttype": 42, "ps.fonttype": 42,  # embeddable in beamer
+        "pdf.fonttype": 42, "ps.fonttype": 42,
         "font.size": 9, "axes.titlesize": 10, "axes.labelsize": 9,
         "text.color": TEXT, "axes.labelcolor": TEXT2,
         "xtick.color": TEXT2, "ytick.color": TEXT2,
@@ -316,7 +316,7 @@ def mpl():
 
 
 def save(fig, outdir, name, made):
-    fig.savefig(os.path.join(outdir, name))
+    fig.savefig(os.path.join(outdir, name), dpi=800)
     made.append(name)
 
 
@@ -351,7 +351,7 @@ def fig_overhead(plt, overhead, labels, fs, outdir, made):
     ax.set_xlabel("kernel time vs NEAR (%), median with 95% CI")
     ax.set_title("Cost of far placement", loc="left")
     ax.legend(loc="lower right", fontsize=8)
-    save(fig, outdir, "overhead.pdf", made)
+    save(fig, outdir, "overhead.png", made)
     plt.close(fig)
 
 
@@ -395,7 +395,7 @@ def fig_gc(plt, gc, labels, outdir, made):
                  + (f", f={f0}" if f0 is not None else "") + ")",
                  x=0.01, ha="left", fontsize=10)
     fig.tight_layout(rect=(0, 0, 1, 1 - 0.75 / (1.25 * nrow + 0.9)))
-    save(fig, outdir, "gc_breakdown.pdf", made)
+    save(fig, outdir, "gc_breakdown.png", made)
     plt.close(fig)
 
 
@@ -427,7 +427,7 @@ def fig_pause(plt, runs, outdir, made):
     fig.suptitle("Compaction pauses vs heap size (old_into_far)",
                  x=0.01, ha="left", fontsize=10)
     fig.tight_layout()
-    save(fig, outdir, "pause_vs_heap.pdf", made)
+    save(fig, outdir, "pause_vs_heap.png", made)
     plt.close(fig)
 
 
@@ -463,7 +463,7 @@ def fig_edges(plt, runs, outdir, made):
     fig.suptitle("Edge and promotion traffic vs store rate (boxed_store, f=1)",
                  x=0.01, ha="left", fontsize=10)
     fig.tight_layout()
-    save(fig, outdir, "edges_vs_rate.pdf", made)
+    save(fig, outdir, "edges_vs_rate.png", made)
     plt.close(fig)
 
 
@@ -500,7 +500,7 @@ def fig_access(plt, runs, labels, fs, outdir, made):
     fig.suptitle("Access cost by placement (median of timing runs)",
                  x=0.01, ha="left", fontsize=10)
     fig.tight_layout()
-    save(fig, outdir, "access.pdf", made)
+    save(fig, outdir, "access.png", made)
     plt.close(fig)
 
 
@@ -528,7 +528,7 @@ def fig_marking(plt, overhead, labels, outdir, made):
     ax.set_xlabel("fork (no far memory) vs stock OCaml 5.5 (%), 95% CI")
     ax.set_title("Cost of the far-edge check when far memory is unused",
                  loc="left")
-    save(fig, outdir, "marking.pdf", made)
+    save(fig, outdir, "marking.png", made)
     plt.close(fig)
 
 
@@ -573,7 +573,7 @@ def fig_occupancy(plt, runs, resdir, outdir, made):
         ax.set_title(f"Heap occupancy, {bench} (FAR-LOCAL, f={r['f']})",
                      loc="left")
         ax.legend(fontsize=8)
-        save(fig, outdir, f"occupancy_{bench}.pdf", made)
+        save(fig, outdir, f"occupancy_{bench}.png", made)
         plt.close(fig)
 
 
@@ -722,7 +722,7 @@ def fig_mig_overhead(plt, mig, outdir, made):
     fig.suptitle("What migrating costs over the no-migration oracle "
                  "(old_into_far, 20 rounds)", x=0.02, y=1.04, ha="left",
                  fontsize=10)
-    save(fig, outdir, "migration_overhead.pdf", made)
+    save(fig, outdir, "migration_overhead.png", made)
     plt.close(fig)
 
 
@@ -765,40 +765,48 @@ def fig_mig_per_compaction(plt, runs, resdir, outdir, made):
     ax.set_title("Each compaction moves only the new list (FAR-LOCAL)",
                  loc="left")
     ax.legend(fontsize=7)
-    save(fig, outdir, "migration_per_compaction.pdf", made)
+    save(fig, outdir, "migration_per_compaction.png", made)
     plt.close(fig)
 
 
-def fig_mig_access(plt, mig, outdir, made):
+def fig_mig_access(plt, mig, outdir, made, band=0.5, lim=2.0):
+    """Steady-state read time of migrated vs directly placed data: dots with
+    95% CIs on a fixed +-lim% axis, so that noise-sized differences look
+    like what they are, against a shaded +-band% negligible zone."""
     cfgs = [c for c in ("FAR-LOCAL", "FAR-REMOTE")
             if any(k[1] == c for k in mig)]
     bases = sorted({k[0] for k in mig}, key=mig_order)
-    fig, ax = plt.subplots(figsize=(5.6, 0.32 * len(bases) * len(cfgs) + 1))
-    h = 0.8 / len(cfgs)
+    fig, ax = plt.subplots(figsize=(5.6, 0.42 * len(bases) + 1.3))
+    ax.axvspan(-band, band, color=GRID, alpha=0.6, linewidth=0,
+               label=f"within \u00b1{band:g}%")
+    ax.axvline(0, color=TEXT2, linewidth=0.8)
+    worst = 0.0
+    h = 0.36 / max(1, len(cfgs) - 1)
     for i, cfg in enumerate(cfgs):
         ys, xs, err = [], [], [[], []]
         for j, base in enumerate(bases):
-            a = mig.get((base, cfg), {}).get("access_s",
-                                              (0, 0) + (float("nan"),) * 3)
+            a = mig.get((base, cfg), {}).get("access_s")
+            if not a:
+                continue
+            ov, lo, hi = (v * 100 for v in a[2:5])
+            worst = max(worst, abs(ov))
             ys.append(j + (i - (len(cfgs) - 1) / 2) * h)
-            xs.append(a[2] * 100)
-            err[0].append(max(0, (a[2] - a[3]) * 100) if a[3] == a[3] else 0)
-            err[1].append(max(0, (a[4] - a[2]) * 100) if a[4] == a[4] else 0)
-        ax.barh(ys, xs, height=h * 0.9, color=CONFIG_COLOR[cfg], label=cfg,
-                edgecolor="white", linewidth=1)
-        ax.errorbar(xs, ys, xerr=err, fmt="none", ecolor=TEXT2,
-                    elinewidth=0.8, capsize=2)
-    ax.axvline(0, color=TEXT2, linewidth=0.8)
+            xs.append(ov)
+            err[0].append(max(0, ov - lo) if lo == lo else 0)
+            err[1].append(max(0, hi - ov) if hi == hi else 0)
+        ax.errorbar(xs, ys, xerr=err, fmt="o", color=CONFIG_COLOR[cfg],
+                    markersize=5, elinewidth=1, capsize=2, label=cfg)
+    ax.set_xlim(-max(lim, worst * 1.2), max(lim, worst * 1.2))
     ax.set_yticks(range(len(bases)), [mig_label(b) for b in bases])
-    ax.invert_yaxis()
-    ax.set_xlabel("steady-state read time, migrated vs direct (%), "
-                  "median with 95% CI")
-    ax.set_title("Migrated data reads like data placed far directly",
-                 loc="left")
-    ax.legend(fontsize=8)
-    save(fig, outdir, "migration_access.pdf", made)
+    ax.set_ylim(len(bases) - 0.5, -0.5)
+    ax.set_xlabel("steady-state read time, migrated vs placed far directly "
+                  "(%)\n< 0: migrated reads faster; median, 95% CI")
+    ax.set_title(f"After migration, reads are as fast as direct placement "
+                 f"(all within \u00b1{max(worst, 0.01):.2g}%)", loc="left",
+                 fontsize=9)
+    ax.legend(fontsize=7, loc="lower right")
+    save(fig, outdir, "migration_access.png", made)
     plt.close(fig)
-
 
 # ------------------------------------------------------------------ main
 

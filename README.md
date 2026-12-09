@@ -134,10 +134,10 @@ links old near lists from far memory and lets marking-triggered compaction
 move them. The direct run (`--direct`, the no-migration oracle) builds the
 same lists straight into far memory, so they end up placed the same way
 without any migration. `analyze.py` then writes `migration.csv/.tex`,
-`migration_overhead.pdf` (time added over the oracle: `far_migrate`, the
-rest of compaction, unattributed), `migration_per_compaction.pdf` (words
+`migration_overhead.png` (time added over the oracle: `far_migrate`, the
+rest of compaction, unattributed), `migration_per_compaction.png` (words
 moved per compaction relative to one list; 1.0 means nothing moves twice)
-and `migration_access.pdf` (steady-state reads, migrated vs direct). Empty
+and `migration_access.png` (steady-state reads, migrated vs direct). Empty
 compactions (`trace.far_migrated_words.zeros`) should be 0.
 
 Results go to `results/<timestamp>/`: `meta.json` (machine, NUMA layout,
